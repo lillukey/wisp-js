@@ -96,7 +96,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   // Keep health checks independent of optional static-file hosting.
-  if (req.method === "GET" && (parsed_url.pathname === "/health" || parsed_url.pathname === "/")) {
+  if (req.method === "GET" && (parsed_url.pathname === "/health" || (!opts.static && parsed_url.pathname === "/"))) {
     const body = JSON.stringify({
       status: "ok",
       service: "wisp-js-server",
@@ -158,7 +158,7 @@ server.on("upgrade", (req, socket, head) => {
 server.on("clientError", (error, socket) => {
   logging.warn("HTTP client error:", error.message);
   if (socket.writable) {
-    socket.end("HTTP/1.1 400 Bad Request\\r\\nConnection: close\\r\\n\\r\\n");
+    socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
   }
 });
 
