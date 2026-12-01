@@ -21,7 +21,7 @@ program
   .version(version);
 
 program
-  .option("-H, --host <host>", "The hostname the server will listen on.", "127.0.0.1")
+  .option("-H, --host <host>", "The hostname the server will listen on.", process.env.HOST || "0.0.0.0")
   .option("-P, --port <port>", "The port number to run the server on.", parseInt(process.env.PORT || "5001"))
   .option("-L, --logging <log_level>", "The log level to use. This is either DEBUG, INFO, WARN, ERROR, or NONE.", "INFO")
   .option("-S, --static <static_dir>", "The directory to serve static files from. (optional)")
@@ -82,18 +82,43 @@ const mime_types = {
 };
 
 const server = http.createServer(async (req, res) => {
-  let client_ip = req.socket.address().address;
+  let client_ip = req.socket.remoteAddress || "unknown";
   let real_ip = wisp.parse_real_ip(req.headers, client_ip);
-  logging.info(`HTTP ${req.method} ${req.url} from ${real_ip}`)
+  logging.info(`HTTP ${req.method} ${req.url} from ${real_ip}`);
+
+  let parsed_url;
+  try {
+    parsed_url = new URL(req.url, "http://localhost/");
+  } catch {
+    res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("400 bad request");
+    return;
+  }
+
+  // Keep health checks independent of optional static-file hosting.
+  if (req.method === "GET" && (parsed_url.pathname === "/health" || parsed_url.pathname === "/")) {
+    const body = JSON.stringify({
+      status: "ok",
+      service: "wisp-js-server",
+      version,
+      endpoint: "/wisp/"
+    });
+    res.writeHead(200, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Content-Length": Buffer.byteLength(body)
+    });
+    res.end(body);
+    return;
+  }
 
   if (!opts.static) {
-    res.writeHead(200, { "Content-Type": "text/plain" });
-    res.end(`wisp-js-server v${version} is running`);
-    return  
+    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Not found");
+    return;
   }
 
   try {
-    let parsed_url = new URL(req.url, "http://localhost/");
     let served_path = path.join(opts.static, parsed_url.pathname);
 
     let path_stat = await fs.stat(served_path);
@@ -122,11 +147,30 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.on("upgrade", (req, socket, head) => {
-  wisp.routeRequest(req, socket, head);
+  try {
+    wisp.routeRequest(req, socket, head);
+  } catch (error) {
+    logging.error("WebSocket upgrade failed:", error);
+    socket.destroy();
+  }
 });
+
+server.on("clientError", (error, socket) => {
+  logging.warn("HTTP client error:", error.message);
+  if (socket.writable) {
+    socket.end("HTTP/1.1 400 Bad Request\\r\\nConnection: close\\r\\n\\r\\n");
+  }
+});
+
+server.on("error", error => logging.error("HTTP server error:", error));
+server.timeout = 0;
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
 
 server.on("listening", () => {
   logging.info(`HTTP server listening on ${opts.host}:${opts.port}`);
+  logging.info("Health endpoint: /health");
+  logging.info("Wisp WebSocket endpoint: /wisp/");
 });
 
 server.listen(parseInt(opts.port), opts.host);
